@@ -114,17 +114,19 @@ def _payload_match(key: str, value: Any) -> qdrant_models.FieldCondition:
     )
 
 
-def _dataset_row_filter(
-    dataset: Dataset,
+def _profile_row_filter(
+    profile_id: int,
     *,
+    dataset_id: int | None = None,
     row_ids: Sequence[int] | None = None,
 ) -> qdrant_models.Filter:
     must = [
         _payload_match("app", QDRANT_APP_PAYLOAD_VALUE),
         _payload_match("content_type", QDRANT_CONTENT_TYPE_DATASET_ROW),
-        _payload_match("profile_id", dataset.profile_id),
-        _payload_match("dataset_id", dataset.id),
+        _payload_match("profile_id", profile_id),
     ]
+    if dataset_id is not None:
+        must.append(_payload_match("dataset_id", dataset_id))
     if row_ids:
         must.append(
             qdrant_models.FieldCondition(
@@ -133,6 +135,14 @@ def _dataset_row_filter(
             )
         )
     return qdrant_models.Filter(must=must)
+
+
+def _dataset_row_filter(
+    dataset: Dataset,
+    *,
+    row_ids: Sequence[int] | None = None,
+) -> qdrant_models.Filter:
+    return _profile_row_filter(dataset.profile_id, dataset_id=dataset.id, row_ids=row_ids)
 
 
 def dataset_row_search_filter(dataset: Dataset) -> qdrant_models.Filter:
@@ -445,6 +455,14 @@ class QdrantVectorStore:
 
     def delete_dataset_vectors(self, dataset: Dataset) -> None:
         self._delete_by_filter(_dataset_row_filter(dataset))
+
+    def delete_dataset_vectors_by_id(self, *, profile_id: int, dataset_id: int) -> None:
+        """Delete a dataset's points without loading it, so it works after a hard delete."""
+        self._delete_by_filter(_profile_row_filter(profile_id, dataset_id=dataset_id))
+
+    def delete_profile_vectors(self, profile_id: int) -> None:
+        """Delete every dataset row point that belongs to one profile."""
+        self._delete_by_filter(_profile_row_filter(profile_id))
 
     def _delete_by_filter(self, vector_filter: qdrant_models.Filter) -> None:
         try:

@@ -91,6 +91,8 @@ class FakeVectorStore:
         self.upsert_batches = []
         self.deleted_row_ids = []
         self.deleted_dataset_keys = []
+        self.deleted_dataset_ids = []
+        self.deleted_profile_ids = []
 
     def ensure_collection(self):
         self.ensure_calls += 1
@@ -131,6 +133,12 @@ class FakeVectorStore:
 
     def delete_dataset_vectors(self, dataset):
         self.deleted_dataset_keys.append(str(dataset.key))
+
+    def delete_dataset_vectors_by_id(self, *, profile_id, dataset_id):
+        self.deleted_dataset_ids.append((profile_id, dataset_id))
+
+    def delete_profile_vectors(self, profile_id):
+        self.deleted_profile_ids.append(profile_id)
 
 
 def test_backfill_dataset_vectors_upserts_dataset_rows_in_row_order(dataset, rows):
@@ -348,3 +356,86 @@ def test_backfill_dataset_vectors_command_exits_nonzero_on_partial_failures(
 
     with pytest.raises(CommandError, match="1 indexed, 1 failed, 2 row"):
         call_command("backfill_dataset_vectors", str(dataset.key))
+
+
+@override_settings(ROWSET_VECTOR_SEARCH_ENABLED=True)
+def test_delete_dataset_vectors_task_works_after_dataset_hard_delete(dataset, monkeypatch):
+    from apps.datasets.tasks import delete_dataset_vectors as delete_dataset_vectors_task
+
+    store = FakeVectorStore()
+    monkeypatch.setattr("apps.datasets.services.QdrantVectorStore", lambda: store)
+    dataset_id, profile_id = dataset.id, dataset.profile_id
+    dataset.delete()
+
+    delete_dataset_vectors_task(dataset_id, profile_id)
+
+    assert store.deleted_dataset_ids == [(profile_id, dataset_id)]
+
+
+@override_settings(ROWSET_VECTOR_SEARCH_ENABLED=True)
+def test_delete_dataset_vectors_task_still_accepts_dataset_id_only(dataset, monkeypatch):
+    from apps.datasets.tasks import delete_dataset_vectors as delete_dataset_vectors_task
+
+    store = FakeVectorStore()
+    monkeypatch.setattr("apps.datasets.services.QdrantVectorStore", lambda: store)
+
+    delete_dataset_vectors_task(dataset.id)
+
+    assert store.deleted_dataset_ids == [(dataset.profile_id, dataset.id)]
+
+
+@override_settings(ROWSET_VECTOR_SEARCH_ENABLED=True)
+def test_delete_profile_vectors_task_works_after_profile_delete(profile, monkeypatch):
+    from apps.datasets.tasks import delete_profile_vectors as delete_profile_vectors_task
+
+    store = FakeVectorStore()
+    monkeypatch.setattr("apps.datasets.services.QdrantVectorStore", lambda: store)
+    profile_id = profile.id
+    profile.user.delete()
+
+    delete_profile_vectors_task(profile_id)
+
+    assert store.deleted_profile_ids == [profile_id]
+
+
+@override_settings(ROWSET_VECTOR_SEARCH_ENABLED=True)
+def test_dashboard_dataset_delete_enqueues_vector_deletion(
+    client, dataset, monkeypatch, django_capture_on_commit_callbacks
+):
+    from django.urls import reverse
+
+    queued = []
+    monkeypatch.setattr(
+        "apps.datasets.vector_tasks.async_task",
+        lambda task_path, *args: queued.append((task_path, args)),
+    )
+    client.force_login(dataset.profile.user)
+    dataset_id, profile_id = dataset.id, dataset.profile_id
+
+    with django_capture_on_commit_callbacks(execute=True):
+        response = client.post(reverse("dataset_delete", args=[dataset.key]))
+
+    assert response.status_code == 302
+    assert not Dataset.objects.filter(id=dataset_id).exists()
+    assert queued == [("apps.datasets.tasks.delete_dataset_vectors", (dataset_id, profile_id))]
+
+
+@override_settings(ROWSET_VECTOR_SEARCH_ENABLED=True)
+def test_account_delete_enqueues_profile_vector_deletion(
+    client, profile, monkeypatch, django_capture_on_commit_callbacks
+):
+    from django.urls import reverse
+
+    queued = []
+    monkeypatch.setattr(
+        "apps.datasets.vector_tasks.async_task",
+        lambda task_path, *args: queued.append((task_path, args)),
+    )
+    client.force_login(profile.user)
+    profile_id = profile.id
+
+    with django_capture_on_commit_callbacks(execute=True):
+        response = client.post(reverse("delete_account"), {"confirmation": "DELETE"})
+
+    assert response.status_code == 302
+    assert queued == [("apps.datasets.tasks.delete_profile_vectors", (profile_id,))]

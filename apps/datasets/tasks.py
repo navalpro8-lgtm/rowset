@@ -6,7 +6,10 @@ from apps.datasets.services import (
     delete_dataset_row_vectors as delete_dataset_row_vectors_service,
 )
 from apps.datasets.services import (
-    delete_dataset_vectors as delete_dataset_vectors_service,
+    delete_dataset_vectors_by_id as delete_dataset_vectors_by_id_service,
+)
+from apps.datasets.services import (
+    delete_profile_vectors as delete_profile_vectors_service,
 )
 from apps.datasets.services import (
     index_dataset_row_vector as index_dataset_row_vector_service,
@@ -118,22 +121,40 @@ def delete_dataset_row_vectors(dataset_id: int, row_ids: list[int]) -> None:
         )
 
 
-def delete_dataset_vectors(dataset_id: int) -> None:
+def delete_dataset_vectors(dataset_id: int, profile_id: int | None = None) -> None:
+    """Delete every vector point of one dataset.
+
+    Pass profile_id when the dataset row may already be gone (hard delete). The
+    store filter needs only the ids, so the task still works after the delete.
+    """
     if not qdrant_is_enabled():
         return
-    try:
-        dataset = Dataset.objects.get(id=dataset_id)
-    except Dataset.DoesNotExist:
-        logger.info("Skipping vector dataset deletion for missing dataset", dataset_id=dataset_id)
-        return
+    if profile_id is None:
+        profile_id = (
+            Dataset.objects.filter(id=dataset_id).values_list("profile_id", flat=True).first()
+        )
+        if profile_id is None:
+            logger.info(
+                "Skipping vector dataset deletion for missing dataset", dataset_id=dataset_id
+            )
+            return
 
     try:
-        delete_dataset_vectors_service(dataset)
+        delete_dataset_vectors_by_id_service(profile_id=profile_id, dataset_id=dataset_id)
     except Exception:
         logger.exception("Vector dataset deletion failed", dataset_id=dataset_id)
     else:
-        logger.info(
-            "Vector dataset deletion complete",
-            dataset_id=dataset_id,
-            dataset_key=str(dataset.key),
-        )
+        logger.info("Vector dataset deletion complete", dataset_id=dataset_id)
+
+
+def delete_profile_vectors(profile_id: int) -> None:
+    """Delete every vector point of one profile, for account deletion."""
+    if not qdrant_is_enabled():
+        return
+
+    try:
+        delete_profile_vectors_service(profile_id)
+    except Exception:
+        logger.exception("Vector profile deletion failed", profile_id=profile_id)
+    else:
+        logger.info("Vector profile deletion complete", profile_id=profile_id)

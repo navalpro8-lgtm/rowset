@@ -497,6 +497,45 @@ def test_vector_store_deletes_all_dataset_vectors_with_payload_filter(vector_dat
     assert all(condition.key != "row_id" for condition in selector.filter.must)
 
 
+def test_vector_store_deletes_dataset_vectors_by_id_without_loading_dataset(vector_dataset):
+    client = FakeQdrantClient(exists=True)
+    store = QdrantVectorStore(
+        client=client,
+        collection_name="rowset_rows_custom_embedding_d3_v1",
+        embedding_model="custom-embedding",
+        embedding_dimensions=3,
+    )
+
+    store.delete_dataset_vectors_by_id(profile_id=41, dataset_id=97)
+
+    assert _filter_match_values(client.deleted["points_selector"].filter) == {
+        "app": "rowset",
+        "content_type": "dataset_row",
+        "profile_id": 41,
+        "dataset_id": 97,
+    }
+
+
+def test_vector_store_deletes_all_profile_vectors_with_payload_filter(vector_dataset):
+    client = FakeQdrantClient(exists=True)
+    store = QdrantVectorStore(
+        client=client,
+        collection_name="rowset_rows_custom_embedding_d3_v1",
+        embedding_model="custom-embedding",
+        embedding_dimensions=3,
+    )
+
+    store.delete_profile_vectors(41)
+
+    selector = client.deleted["points_selector"]
+    assert _filter_match_values(selector.filter) == {
+        "app": "rowset",
+        "content_type": "dataset_row",
+        "profile_id": 41,
+    }
+    assert all(condition.key != "dataset_id" for condition in selector.filter.must)
+
+
 def test_vector_store_wraps_qdrant_delete_errors(vector_dataset, vector_row):
     client = FakeQdrantClient(
         exists=True,

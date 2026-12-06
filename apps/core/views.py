@@ -66,6 +66,7 @@ from apps.core.trials import (
     claim_trial_reward,
     get_trial_status,
 )
+from apps.datasets.vector_tasks import enqueue_vector_task
 from apps.datasets.views import DATASET_VIEW_MODE_GROUPED, DatasetListView
 from rowset.utils import build_absolute_public_url, get_rowset_logger
 
@@ -647,8 +648,10 @@ def delete_account(request):
                 or request.POST.get("posthog_session_id")
             ),
         )
+        profile_id = user.profile.id
         logout(request)
         user.delete()
+        enqueue_vector_task("apps.datasets.tasks.delete_profile_vectors", profile_id)
 
     logger.info("User account deleted", user_id=user_id)
     return redirect(f"{reverse('landing')}?account_deleted=1")

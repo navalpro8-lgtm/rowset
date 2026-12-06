@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-06
+
+### Fixed
+
+- Remove a dataset's search vectors from Qdrant when it is permanently deleted from the dashboard, and remove all of an account's vectors when the account is deleted. Previously the vector points, including row text embeddings, stayed in Qdrant.
+
 ## 2026-12-05
 
 - Show dataset creators how to share selected task statuses without exposing internal notes.

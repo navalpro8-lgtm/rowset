@@ -6,6 +6,7 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.db.models import Count, F, Q, Sum
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -97,6 +98,7 @@ from apps.datasets.services import (
     rows_to_sqlite_bytes,
     rows_to_xlsx_bytes,
 )
+from apps.datasets.vector_tasks import enqueue_vector_task
 
 DATASET_SORT_OPTIONS = (
     ("recent", "Recently updated"),
@@ -630,7 +632,13 @@ def _visible_project_section_dataset_count():
 
 
 def _delete_dataset(dataset: Dataset) -> None:
-    dataset.delete()
+    dataset_id = dataset.id
+    profile_id = dataset.profile_id
+    with transaction.atomic():
+        dataset.delete()
+        # Vector points outlive the Postgres rows unless removed explicitly. The
+        # task takes ids because the dataset no longer exists when it runs.
+        enqueue_vector_task("apps.datasets.tasks.delete_dataset_vectors", dataset_id, profile_id)
 
 
 def _owned_dataset_queryset(profile):

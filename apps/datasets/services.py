@@ -555,6 +555,25 @@ def delete_dataset_vectors(
     store.delete_dataset_vectors(dataset)
 
 
+def delete_dataset_vectors_by_id(
+    *,
+    profile_id: int,
+    dataset_id: int,
+    vector_store: QdrantVectorStore | None = None,
+) -> None:
+    store = vector_store or QdrantVectorStore()
+    store.delete_dataset_vectors_by_id(profile_id=profile_id, dataset_id=dataset_id)
+
+
+def delete_profile_vectors(
+    profile_id: int,
+    *,
+    vector_store: QdrantVectorStore | None = None,
+) -> None:
+    store = vector_store or QdrantVectorStore()
+    store.delete_profile_vectors(profile_id)
+
+
 @dataclass(frozen=True)
 class PreparedDatasetImage:
     filename: str
