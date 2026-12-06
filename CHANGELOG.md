@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-06
+
+### Fixed
+
+- Run hosted MCP API-key checks in parallel instead of on one shared thread per worker process, so one slow lookup no longer delays every other MCP request.
+
 ## 2026-12-05
 
 - Show dataset creators how to share selected task statuses without exposing internal notes.

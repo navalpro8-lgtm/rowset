@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from asgiref.sync import sync_to_async
-from django.db import close_old_connections
+from django.db import close_old_connections, connections
 from fastmcp.server.auth import AccessToken, AuthProvider
 
 from apps.core.services import resolve_api_key_profile
@@ -22,9 +22,14 @@ class RowsetApiKeyAuthProvider(AuthProvider):
         super().__init__(required_scopes=[MCP_SCOPE])
 
     async def verify_token(self, token: str) -> AccessToken | None:
+        # The MCP app is mounted outside Django's request handling, so there is no
+        # per-request thread-sensitive context. thread_sensitive=True would route every
+        # lookup in the process through asgiref's single global executor thread and
+        # serialise all MCP authentication. The lookup opens and closes its own
+        # connection, so it does not need thread affinity.
         return await sync_to_async(
             self._verify_token_with_fresh_db_connection,
-            thread_sensitive=True,
+            thread_sensitive=False,
         )(token)
 
     def _verify_token_with_fresh_db_connection(self, token: str) -> AccessToken | None:
@@ -32,7 +37,9 @@ class RowsetApiKeyAuthProvider(AuthProvider):
         try:
             return self._verify_token_sync(token)
         finally:
-            close_old_connections()
+            # Close explicitly so pooled executor threads never keep idle connections,
+            # whatever CONN_MAX_AGE is set to.
+            connections.close_all()
 
     def _verify_token_sync(self, token: str) -> AccessToken | None:
         resolved = resolve_api_key_profile(token)

@@ -173,3 +173,66 @@ def test_removed_mcp_authorize_route_is_404(client):
     response = client.get("/oauth/mcp/authorize/")
 
     assert response.status_code == 404
+
+
+def test_concurrent_token_verifications_do_not_block_each_other(monkeypatch, profile):
+    import threading
+    import time
+
+    from apps.core import services as core_services
+
+    credential = create_agent_api_key(profile, "Codex", AgentApiKeyAccessLevel.READ)
+    real_resolve = core_services.resolve_api_key_profile
+    slow_started = threading.Event()
+    release_slow = threading.Event()
+
+    def resolve(token):
+        if token == "slow-token":
+            slow_started.set()
+            release_slow.wait(timeout=5)
+            return None
+        return real_resolve(token)
+
+    monkeypatch.setattr("apps.mcp_server.auth.resolve_api_key_profile", resolve)
+    provider = _provider()
+    results = {}
+
+    async def run_both():
+        async def slow():
+            results["slow"] = await provider.verify_token("slow-token")
+
+        async def fast():
+            await anyio.to_thread.run_sync(slow_started.wait, 5)
+            started = time.monotonic()
+            results["fast"] = await provider.verify_token(credential.raw_key)
+            results["fast_elapsed"] = time.monotonic() - started
+            release_slow.set()
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(slow)
+            group.start_soon(fast)
+
+    anyio.run(run_both)
+
+    assert results["slow"] is None
+    assert results["fast"].subject == str(profile.id)
+    assert results["fast_elapsed"] < 2
+
+
+def test_token_verification_closes_its_database_connection(monkeypatch, profile):
+    from django.db import connections
+
+    credential = create_agent_api_key(profile, "Codex", AgentApiKeyAccessLevel.READ)
+    seen = {}
+    provider = _provider()
+    real_verify = provider._verify_token_sync
+
+    def verify(token):
+        result = real_verify(token)
+        seen["connection"] = connections["default"]
+        return result
+
+    monkeypatch.setattr(provider, "_verify_token_sync", verify)
+
+    assert anyio.run(provider.verify_token, credential.raw_key) is not None
+    assert seen["connection"].connection is None
