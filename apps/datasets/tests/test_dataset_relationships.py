@@ -552,3 +552,82 @@ def test_dataset_relationship_settings_form_creates_and_detail_shows_relationshi
     assert f'href="{messages.get_absolute_url()}"' in incoming_content
     assert "CRM Messages</a>.person_id" in incoming_content
     assert "No outgoing relationships." not in incoming_content
+
+
+def _enforced_people_relationship(profile):
+    people, messages = create_crm_datasets(profile)
+    DatasetRelationship.objects.create(
+        profile=profile,
+        source_dataset=messages,
+        target_dataset=people,
+        name="Message person",
+        source_column="person_id",
+        target_index_column="person_id",
+        enforce_integrity=True,
+    )
+    return people, messages
+
+
+def _add_people(people, count):
+    start = people.rows.order_by("-row_number").values_list("row_number", flat=True).first()
+    rows = [
+        DatasetRow(
+            dataset=people,
+            row_number=start + offset,
+            index_value=f"P-extra-{offset}",
+            data={
+                "person_id": f"P-extra-{offset}",
+                "name": f"Person {offset}",
+                "email": f"p{offset}@example.com",
+            },
+        )
+        for offset in range(1, count + 1)
+    ]
+    DatasetRow.objects.bulk_create(rows)
+    people.row_count = people.rows.count()
+    people.save(update_fields=["row_count"])
+    return [row.id for row in people.rows.filter(index_value__startswith="P-extra-")]
+
+
+def _count_reference_check_queries(captured) -> int:
+    return sum(
+        1
+        for query in captured.captured_queries
+        if "EXISTS" in query["sql"].upper() or "LIMIT 1" in query["sql"].upper()
+        if '"data"' in query["sql"] and "person_id" in query["sql"]
+    )
+
+
+@pytest.mark.parametrize("row_count", [1, 25])
+def test_bulk_row_delete_runs_one_reference_check_per_relationship(profile, row_count):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from apps.api.services import delete_profile_dataset_rows
+
+    people, _messages = _enforced_people_relationship(profile)
+    row_ids = _add_people(people, row_count)
+
+    with CaptureQueriesContext(connection) as captured:
+        result = delete_profile_dataset_rows(profile, str(people.key), row_ids)
+
+    assert result["deleted_count"] == row_count
+    assert _count_reference_check_queries(captured) == 1
+
+
+def test_bulk_row_delete_still_reports_referenced_rows(profile):
+    from apps.api.errors import DatasetServiceError
+    from apps.api.services import delete_profile_dataset_rows
+
+    people, _messages = _enforced_people_relationship(profile)
+    row_ids = _add_people(people, 5)
+    referenced_row_id = people.rows.get(index_value="P-1").id
+
+    with pytest.raises(DatasetServiceError) as exc_info:
+        delete_profile_dataset_rows(profile, str(people.key), [*row_ids, referenced_row_id])
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.message == (
+        "Row is referenced by relationship 'Message person' from dataset 'CRM Messages'."
+    )
+    assert people.rows.filter(id__in=[*row_ids, referenced_row_id]).count() == 6

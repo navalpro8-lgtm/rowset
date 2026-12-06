@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-06
+
+### Fixed
+
+- Speed up bulk row deletes on datasets referenced by enforced relationships: the reference check now runs one query per relationship instead of one per deleted row.
+
 ## 2026-12-05
 
 - Show dataset creators how to share selected task statuses without exposing internal notes.

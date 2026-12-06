@@ -1139,9 +1139,20 @@ def _reference_values_by_column(
     reference_columns: list[str],
 ) -> dict[str, set[str]]:
     values_by_column: dict[str, set[str]] = {column: set() for column in reference_columns}
-    row_data_queryset = dataset.rows.order_by("row_number", "id").values_list("data", flat=True)
-    row_data_items = row_data_queryset if dataset.row_count else dataset.preview_rows
-    for row_data in row_data_items:
+    if dataset.row_count:
+        # Read only the distinct trimmed values of each reference column instead of
+        # loading every row's full JSON.
+        for column in reference_columns:
+            values_by_column[column].update(
+                dataset.rows.annotate(rowset_reference_value=Trim(KeyTextTransform(column, "data")))
+                .filter(rowset_reference_value__isnull=False)
+                .exclude(rowset_reference_value="")
+                .values_list("rowset_reference_value", flat=True)
+                .distinct()
+            )
+        return values_by_column
+
+    for row_data in dataset.preview_rows:
         if not isinstance(row_data, dict):
             continue
         for column in reference_columns:
@@ -1654,8 +1665,18 @@ def _validate_relationship_row_data(
 
 
 def _raise_if_target_row_is_referenced(dataset: Dataset, index_value: str) -> None:
-    normalized_index_value = str(index_value or "").strip()
-    if not normalized_index_value:
+    _raise_if_target_rows_are_referenced(dataset, [index_value])
+
+
+def _raise_if_target_rows_are_referenced(dataset: Dataset, index_values: Iterable[str]) -> None:
+    """Reject the write if an enforced relationship references any of these index values.
+
+    Runs one query per incoming enforced relationship, however many rows are checked.
+    """
+    normalized_index_values = {
+        normalized for value in index_values if (normalized := str(value or "").strip())
+    }
+    if not normalized_index_values:
         return
 
     incoming_relationships = dataset.incoming_relationships.filter(
@@ -1664,7 +1685,7 @@ def _raise_if_target_row_is_referenced(dataset: Dataset, index_value: str) -> No
     for relationship in incoming_relationships:
         if (
             _relationship_source_rows_with_values(relationship)
-            .filter(rowset_relationship_value=normalized_index_value)
+            .filter(rowset_relationship_value__in=normalized_index_values)
             .exists()
         ):
             raise DatasetServiceError(
@@ -4806,6 +4827,7 @@ def _row_mutation_hooks() -> RowMutationHooks:
         normalize_reference_row_data=_normalize_reference_row_data,
         validate_relationship_row_data=_validate_relationship_row_data,
         raise_if_target_row_is_referenced=_raise_if_target_row_is_referenced,
+        raise_if_target_rows_are_referenced=_raise_if_target_rows_are_referenced,
         serialize_dataset_row=serialize_dataset_row,
         enqueue_dataset_row_vector_index=_enqueue_dataset_row_vector_index,
         enqueue_dataset_row_vector_delete=_enqueue_dataset_row_vector_delete,

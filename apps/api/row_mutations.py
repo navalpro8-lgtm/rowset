@@ -56,6 +56,7 @@ class RowMutationHooks:
     normalize_reference_row_data: Callable[..., dict[str, str]]
     validate_relationship_row_data: Callable[..., Any]
     raise_if_target_row_is_referenced: Callable[[Dataset, str], None]
+    raise_if_target_rows_are_referenced: Callable[[Dataset, Iterable[str]], None]
     serialize_dataset_row: Callable[..., dict]
     enqueue_dataset_row_vector_index: Callable[[int], None]
     enqueue_dataset_row_vector_delete: Callable[[int, list[int]], None]
@@ -288,8 +289,7 @@ def delete_dataset_rows(
     hooks: RowMutationHooks,
 ) -> dict:
     ordered_rows = _ordered_rows_for_delete(dataset, ordered_row_ids)
-    for row in ordered_rows:
-        hooks.raise_if_target_row_is_referenced(dataset, row.index_value)
+    hooks.raise_if_target_rows_are_referenced(dataset, [row.index_value for row in ordered_rows])
 
     deleted_rows = [(row.id, row.row_number) for row in ordered_rows]
     dataset.rows.filter(id__in=ordered_row_ids).delete()
