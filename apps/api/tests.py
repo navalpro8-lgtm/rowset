@@ -3360,3 +3360,48 @@ def test_profile_search_endpoint_delegates_to_profile_row_search_service(
             5,
         )
     ]
+
+
+@pytest.mark.django_db
+@override_settings(POSTHOG_API_KEY="phc_test")
+def test_dataset_and_row_writes_succeed_when_analytics_broker_is_down(
+    django_user_model, django_capture_on_commit_callbacks, monkeypatch
+):
+    from apps.api.services import (
+        create_profile_dataset,
+        create_profile_dataset_row,
+        delete_profile_dataset_row,
+        patch_profile_dataset_row,
+    )
+
+    def broker_down(*args, **kwargs):
+        raise ConnectionError("broker unavailable")
+
+    monkeypatch.setattr("apps.core.analytics.async_task", broker_down)
+    user = django_user_model.objects.create_user(
+        username="brokerdown",
+        email="brokerdown@example.com",
+        password="password123",
+    )
+
+    with django_capture_on_commit_callbacks(execute=True):
+        created = create_profile_dataset(
+            user.profile,
+            name="Broker down",
+            headers=["task_id", "title"],
+            index_column="task_id",
+            rows=[{"task_id": "TASK-1", "title": "First"}],
+        )
+    dataset_key = created["dataset"]["key"]
+
+    with django_capture_on_commit_callbacks(execute=True):
+        row = create_profile_dataset_row(
+            user.profile, dataset_key, {"task_id": "TASK-2", "title": "Second"}
+        )
+    with django_capture_on_commit_callbacks(execute=True):
+        patch_profile_dataset_row(user.profile, dataset_key, row["row"]["id"], {"title": "Renamed"})
+    with django_capture_on_commit_callbacks(execute=True):
+        delete_profile_dataset_row(user.profile, dataset_key, row["row"]["id"])
+
+    dataset = Dataset.objects.get(key=dataset_key)
+    assert list(dataset.rows.values_list("index_value", flat=True)) == ["TASK-1"]

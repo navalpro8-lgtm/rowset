@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-06
+
+### Fixed
+
+- Keep dataset, row, and asset writes successful when the analytics queue is unreachable. A failed analytics enqueue is now logged instead of turning a committed write into a 500 that agents retry into duplicates.
+
 ## 2026-12-05
 
 - Show dataset creators how to share selected task statuses without exposing internal notes.

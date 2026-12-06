@@ -8,6 +8,9 @@ from structlog.contextvars import get_contextvars
 
 from apps.core.models import AgentApiKey, Profile
 from rowset.logging_context import validate_correlation_id
+from rowset.utils import get_rowset_logger
+
+logger = get_rowset_logger(__name__)
 
 ROWSET_SIGNUP_COMPLETED = "rowset_signup_completed"
 ROWSET_USER_LOGGED_IN = "rowset_user_logged_in"
@@ -89,6 +92,24 @@ ACTIVATION_FUNNEL_BY_MILESTONE = {
 }
 
 
+def _enqueue_best_effort(task_path: str, *, log_event: str, **task_kwargs) -> bool:
+    """Queue an analytics task without letting a broker failure fail the caller.
+
+    Analytics run after the user's write has committed, so an unreachable broker
+    must not turn a successful write into an error response.
+    """
+    try:
+        async_task(task_path, **task_kwargs)
+    except Exception:
+        logger.exception(
+            "Failed to enqueue analytics task",
+            task_path=task_path,
+            event_name=log_event,
+        )
+        return False
+    return True
+
+
 def activation_funnel_event_properties(event_name: str) -> dict[str, str | int]:
     stage = ACTIVATION_FUNNEL_BY_EVENT.get(event_name)
     if stage is None:
@@ -132,8 +153,9 @@ def track_activation_event(
     }
 
     def enqueue_event() -> None:
-        async_task(
+        _enqueue_best_effort(
             "apps.core.tasks.track_activation_event",
+            log_event=event_name,
             profile_id=profile_id,
             event_name=event_name,
             properties=event_properties,
@@ -165,8 +187,9 @@ def track_account_deleted_event(
     session_id = validate_correlation_id(session_id or get_contextvars().get("sessionId"))
 
     def enqueue_event() -> None:
-        async_task(
+        _enqueue_best_effort(
             "apps.core.tasks.track_account_deleted_event",
+            log_event=ROWSET_ACCOUNT_DELETED,
             profile_id=profile_id,
             current_state=current_state,
             session_id=session_id,
@@ -195,8 +218,9 @@ def track_user_logged_in_event(
     profile_id = profile.id
     current_state = profile.state
     session_id = validate_correlation_id(session_id or get_contextvars().get("sessionId"))
-    async_task(
+    _enqueue_best_effort(
         "apps.core.tasks.track_user_logged_in_event",
+        log_event=ROWSET_USER_LOGGED_IN,
         profile_id=profile_id,
         current_state=current_state,
         login_method=login_method,

@@ -133,3 +133,70 @@ def test_track_user_logged_in_event_queues_privacy_safe_snapshot(profile, monkey
         )
     ]
     assert import_string(queued[0][0]).__name__ == "track_user_logged_in_event"
+
+
+def _raise_broker_down(*args, **kwargs):
+    raise ConnectionError("broker unavailable")
+
+
+@pytest.mark.django_db(transaction=True)
+@override_settings(POSTHOG_API_KEY="phc_test")
+def test_track_activation_event_logs_enqueue_failure_outside_atomic(profile, monkeypatch):
+    logged = []
+    monkeypatch.setattr(analytics, "async_task", _raise_broker_down)
+    monkeypatch.setattr(
+        analytics.logger, "exception", lambda message, **kwargs: logged.append((message, kwargs))
+    )
+
+    result = analytics.track_activation_event(profile, "rowset_dataset_row_mutated")
+
+    assert result == f"Queued activation event rowset_dataset_row_mutated for profile {profile.id}"
+    assert logged == [
+        (
+            "Failed to enqueue analytics task",
+            {
+                "task_path": "apps.core.tasks.track_activation_event",
+                "event_name": "rowset_dataset_row_mutated",
+            },
+        )
+    ]
+
+
+@pytest.mark.django_db
+@override_settings(POSTHOG_API_KEY="phc_test")
+def test_track_activation_event_logs_enqueue_failure_in_on_commit(
+    profile, monkeypatch, django_capture_on_commit_callbacks
+):
+    logged = []
+    monkeypatch.setattr(analytics, "async_task", _raise_broker_down)
+    monkeypatch.setattr(
+        analytics.logger, "exception", lambda message, **kwargs: logged.append((message, kwargs))
+    )
+
+    with django_capture_on_commit_callbacks(execute=True):
+        with transaction.atomic():
+            analytics.track_activation_event(profile, "rowset_dataset_row_mutated")
+
+    assert [kwargs["event_name"] for _, kwargs in logged] == ["rowset_dataset_row_mutated"]
+
+
+@pytest.mark.django_db
+@override_settings(POSTHOG_API_KEY="phc_test")
+def test_account_and_login_events_survive_enqueue_failure(
+    profile, monkeypatch, django_capture_on_commit_callbacks
+):
+    logged = []
+    monkeypatch.setattr(analytics, "async_task", _raise_broker_down)
+    monkeypatch.setattr(
+        analytics.logger, "exception", lambda message, **kwargs: logged.append((message, kwargs))
+    )
+
+    analytics.track_user_logged_in_event(profile, login_method="AuthenticationBackend")
+    with django_capture_on_commit_callbacks(execute=True):
+        with transaction.atomic():
+            analytics.track_account_deleted_event(profile)
+
+    assert [kwargs["event_name"] for _, kwargs in logged] == [
+        analytics.ROWSET_USER_LOGGED_IN,
+        analytics.ROWSET_ACCOUNT_DELETED,
+    ]
