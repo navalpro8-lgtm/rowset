@@ -13,6 +13,7 @@ from apps.datasets.models import Dataset, DatasetAsset, DatasetMutation, Dataset
 from apps.datasets.services import (
     audio_columns_from_schema,
     calculated_column_names,
+    current_preview_rows,
     dataset_asset_key_from_ref,
     image_columns_from_schema,
 )
@@ -114,8 +115,11 @@ def create_dataset_row(
         data=serialized_data,
     )
     dataset.row_count = dataset.rows.count()
+    dataset.preview_rows = current_preview_rows(dataset)
     dataset.updated_by_agent_api_key = agent_api_key
-    dataset.save(update_fields=["row_count", "updated_by_agent_api_key", "updated_at"])
+    dataset.save(
+        update_fields=["row_count", "preview_rows", "updated_by_agent_api_key", "updated_at"]
+    )
     is_first_row_mutation = not profile_has_row_mutation(profile)
     record_dataset_mutation(
         dataset,
@@ -203,8 +207,9 @@ def patch_dataset_row(
     _delete_cleared_assets(dataset, row, cleared_asset_columns)
     row.updated_by_agent_api_key = agent_api_key
     row.save(update_fields=["data", "index_value", "updated_by_agent_api_key", "updated_at"])
+    dataset.preview_rows = current_preview_rows(dataset)
     dataset.updated_by_agent_api_key = agent_api_key
-    dataset.save(update_fields=["updated_by_agent_api_key", "updated_at"])
+    dataset.save(update_fields=["preview_rows", "updated_by_agent_api_key", "updated_at"])
     is_first_row_mutation = not profile_has_row_mutation(profile)
     record_dataset_mutation(
         dataset,
@@ -257,8 +262,11 @@ def delete_dataset_row(
     hooks.raise_if_target_row_is_referenced(dataset, row.index_value)
     row.delete()
     dataset.row_count = dataset.rows.count()
+    dataset.preview_rows = current_preview_rows(dataset)
     dataset.updated_by_agent_api_key = agent_api_key
-    dataset.save(update_fields=["row_count", "updated_by_agent_api_key", "updated_at"])
+    dataset.save(
+        update_fields=["row_count", "preview_rows", "updated_by_agent_api_key", "updated_at"]
+    )
     is_first_row_mutation = not profile_has_row_mutation(profile)
     _record_row_deleted(
         dataset,
@@ -294,8 +302,11 @@ def delete_dataset_rows(
     deleted_rows = [(row.id, row.row_number) for row in ordered_rows]
     dataset.rows.filter(id__in=ordered_row_ids).delete()
     dataset.row_count = dataset.rows.count()
+    dataset.preview_rows = current_preview_rows(dataset)
     dataset.updated_by_agent_api_key = agent_api_key
-    dataset.save(update_fields=["row_count", "updated_by_agent_api_key", "updated_at"])
+    dataset.save(
+        update_fields=["row_count", "preview_rows", "updated_by_agent_api_key", "updated_at"]
+    )
     is_first_row_mutation = not profile_has_row_mutation(profile)
     for row_id, row_number in deleted_rows:
         _record_row_deleted(

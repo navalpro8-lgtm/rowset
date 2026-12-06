@@ -504,8 +504,12 @@ def test_dataset_api_choice_schema_ignores_stale_preview_rows(api_client, profil
     assert patch_response.status_code == 200
 
     dataset.refresh_from_db()
-    assert dataset.preview_rows == [{"name": "Ada", "email": "ada@example.com"}]
+    assert dataset.preview_rows[0] == {"name": "Ada Lovelace", "email": "ada@example.com"}
     assert dataset.rows.get(index_value="ada@example.com").data["name"] == "Ada Lovelace"
+    # Simulate a preview written before row writes kept it in sync.
+    Dataset.objects.filter(id=dataset.id).update(
+        preview_rows=[{"name": "Ada", "email": "ada@example.com"}]
+    )
 
     response = api_client.patch(
         f"/api/datasets/{dataset.key}/column-types",

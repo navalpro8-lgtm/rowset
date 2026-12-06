@@ -2776,6 +2776,18 @@ def apply_dataset_row_sort(queryset, dataset, selected_sort: str, sort_direction
     return queryset.order_by(sort_expression.asc(nulls_last=True), "row_number")
 
 
+DATASET_PREVIEW_ROW_LIMIT = 5
+
+
+def current_preview_rows(dataset) -> list[dict]:
+    """Return the first stored rows, so Dataset.preview_rows never outlives row writes."""
+    return list(
+        dataset.rows.order_by("row_number", "id").values_list("data", flat=True)[
+            :DATASET_PREVIEW_ROW_LIMIT
+        ]
+    )
+
+
 def generated_index_column_schema() -> dict[str, str]:
     return {COLUMN_SCHEMA_TYPE_KEY: DatasetColumnType.INTEGER}
 

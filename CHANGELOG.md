@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-06
+
+### Fixed
+
+- Stop deleted rows from reappearing on the dataset page. Row create, update, delete, and image attach now keep the stored row preview in sync, and `manage.py refresh_dataset_preview_rows` clears previews that are already stale.
+
 ## 2026-12-05
 
 - Show dataset creators how to share selected task statuses without exposing internal notes.

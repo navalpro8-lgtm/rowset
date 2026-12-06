@@ -108,6 +108,7 @@ from apps.datasets.services import (
     calculated_relationship_count_columns,
     calculated_row_values_for_rows,
     choice_constraints_from_schema,
+    current_preview_rows,
     dataset_asset_key_from_ref,
     dataset_asset_ref,
     dataset_row_data_with_calculated_values,
@@ -3799,8 +3800,9 @@ def _attach_prepared_dataset_asset(
             row.data = {**(row.data or {}), column: next_value}
             row.updated_by_agent_api_key = agent_api_key
             row.save(update_fields=["data", "updated_by_agent_api_key", "updated_at"])
+            dataset.preview_rows = current_preview_rows(dataset)
             dataset.updated_by_agent_api_key = agent_api_key
-            dataset.save(update_fields=["updated_by_agent_api_key", "updated_at"])
+            dataset.save(update_fields=["preview_rows", "updated_by_agent_api_key", "updated_at"])
             is_first_row_mutation = not profile_has_row_mutation(profile)
             mutation_metadata = _dataset_asset_attachment_mutation_metadata(
                 row=row,

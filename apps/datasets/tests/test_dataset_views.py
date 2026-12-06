@@ -2069,3 +2069,104 @@ def test_dataset_detail_shows_formula_metadata_in_column_modal(
     assert public_formula_column["is_formula"] is False
     assert public_formula_column["formula"] == ""
     assert escape(formula) not in public_response.content.decode()
+
+
+def test_deleted_rows_do_not_reappear_on_dataset_detail(auth_client, profile):
+    from apps.api.services import delete_profile_dataset_row
+
+    created = create_profile_dataset(
+        profile,
+        name="Deleted rows",
+        headers=["sku", "name"],
+        index_column="sku",
+        rows=[
+            {"sku": "A-1", "name": "Original adapter"},
+            {"sku": "B-2", "name": "Original bridge"},
+        ],
+    )
+    dataset = Dataset.objects.get(key=created["dataset"]["key"])
+    for row in list(dataset.rows.all()):
+        delete_profile_dataset_row(profile, str(dataset.key), row.id)
+
+    dataset.refresh_from_db()
+    response = auth_client.get(dataset.get_absolute_url())
+    content = response.content.decode()
+
+    assert dataset.row_count == 0
+    assert dataset.preview_rows == []
+    assert response.status_code == 200
+    assert response.context["rows_with_values"] == []
+    assert "Original adapter" not in content
+    assert "Original bridge" not in content
+
+
+def test_row_writes_keep_preview_rows_in_sync(profile):
+    from apps.api.services import (
+        delete_profile_dataset_rows,
+        patch_profile_dataset_row,
+    )
+
+    created = create_profile_dataset(
+        profile,
+        name="Preview sync",
+        headers=["sku", "name"],
+        index_column="sku",
+        rows=[{"sku": "A-1", "name": "Adapter"}],
+    )
+    dataset_key = created["dataset"]["key"]
+    dataset = Dataset.objects.get(key=dataset_key)
+    first_row = dataset.rows.get(index_value="A-1")
+
+    create_profile_dataset_row(profile, dataset_key, {"sku": "B-2", "name": "Bridge"})
+    patch_profile_dataset_row(profile, dataset_key, first_row.id, {"name": "Renamed"})
+    dataset.refresh_from_db()
+
+    assert dataset.preview_rows == [
+        {"sku": "A-1", "name": "Renamed"},
+        {"sku": "B-2", "name": "Bridge"},
+    ]
+
+    delete_profile_dataset_rows(profile, dataset_key, [first_row.id])
+    dataset.refresh_from_db()
+
+    assert dataset.preview_rows == [{"sku": "B-2", "name": "Bridge"}]
+
+
+def test_refresh_dataset_preview_rows_command_clears_stale_previews(profile):
+    from io import StringIO
+
+    from django.core.management import call_command
+
+    created = create_profile_dataset(
+        profile,
+        name="Stale preview",
+        headers=["sku", "name"],
+        index_column="sku",
+        rows=[{"sku": "A-1", "name": "Gone"}],
+    )
+    dataset = Dataset.objects.get(key=created["dataset"]["key"])
+    row = dataset.rows.get()
+    record_dataset_mutation(dataset, DatasetMutationType.ROW_DELETED, "Deleted row A-1")
+    row.delete()
+    Dataset.objects.filter(id=dataset.id).update(row_count=0)
+    sample_only = Dataset.objects.create(
+        profile=profile,
+        name="Sample only",
+        headers=["sku"],
+        preview_rows=[{"sku": "S-1"}],
+        index_column="sku",
+        row_count=0,
+    )
+
+    dry_run = StringIO()
+    call_command("refresh_dataset_preview_rows", "--dry-run", stdout=dry_run)
+    dataset.refresh_from_db()
+    assert dataset.preview_rows == [{"sku": "A-1", "name": "Gone"}]
+    assert "would refresh 1" in dry_run.getvalue()
+
+    call_command("refresh_dataset_preview_rows", stdout=StringIO())
+    dataset.refresh_from_db()
+    sample_only.refresh_from_db()
+
+    assert dataset.preview_rows == []
+    assert sample_only.preview_rows == [{"sku": "S-1"}]
