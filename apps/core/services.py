@@ -36,7 +36,6 @@ MAX_FEEDBACK_LENGTH = 2000
 MAX_FEEDBACK_PAGE_LENGTH = 255
 MAX_FEEDBACK_METADATA_BYTES = 8000
 logger = get_rowset_logger(__name__)
-FEEDBACK_DATASET_KEY = "035704bd-ff9f-489f-9617-5db646496030"
 FEEDBACK_PROJECT_NAME = "Rowset"
 FEEDBACK_SECTION_NAME = "CX"
 FEEDBACK_DATASET_NAME = "Feedback"
@@ -282,9 +281,12 @@ def _feedback_dataset_row_data(
 
 
 def _configured_feedback_dataset() -> Dataset | None:
+    dataset_key = getattr(settings, "ROWSET_FEEDBACK_DATASET_KEY", "")
+    if not dataset_key:
+        return None
     dataset = (
         Dataset.objects.select_related("profile")
-        .filter(key=FEEDBACK_DATASET_KEY, archived_at__isnull=True)
+        .filter(key=dataset_key, archived_at__isnull=True)
         .first()
     )
     if dataset is None:
@@ -522,6 +524,60 @@ def submit_profile_feedback(
             row_url="",
         )
 
+    try:
+        dataset, row, row_url = _write_feedback_dataset_row(
+            profile=profile,
+            feedback_record=feedback_record,
+            normalized_source=normalized_source,
+            normalized_metadata=normalized_metadata,
+            context_text=context_text,
+            agent_api_key=agent_api_key,
+        )
+    except DatasetServiceError as exc:
+        # The Feedback record is the source of truth and is already saved. A failed
+        # dataset copy must not fail the call, or clients retry and create duplicates.
+        logger.error(
+            "Feedback dataset row could not be written",
+            feedback_id=feedback_record.id,
+            status_code=exc.status_code,
+            error_type=type(exc).__name__,
+        )
+        queue_feedback_notification(feedback_record)
+        return FeedbackSubmissionResult(
+            feedback=feedback_record,
+            dataset=None,
+            row=None,
+            row_url="",
+        )
+
+    queue_feedback_notification(feedback_record)
+    if dataset.profile_id != profile.id:
+        # The row lives in another profile's private dataset. Its key, row id and URL
+        # stay in Feedback.metadata for the operator notification, never in the
+        # submitter's response.
+        return FeedbackSubmissionResult(
+            feedback=feedback_record,
+            dataset=None,
+            row=None,
+            row_url="",
+        )
+    return FeedbackSubmissionResult(
+        feedback=feedback_record,
+        dataset=dataset,
+        row=row,
+        row_url=row_url,
+    )
+
+
+def _write_feedback_dataset_row(
+    *,
+    profile: Profile,
+    feedback_record: Feedback,
+    normalized_source: str,
+    normalized_metadata: dict,
+    context_text: str,
+    agent_api_key: AgentApiKey | None,
+) -> tuple[Dataset, DatasetRow, str]:
     with transaction.atomic():
         dataset = _configured_feedback_dataset()
         if dataset is None:
@@ -536,14 +592,17 @@ def submit_profile_feedback(
                 agent_api_key=agent_api_key,
             )
         else:
+            # create_profile_dataset_row locks the dataset row itself; no profile lock is
+            # needed when nothing new is created on the operator's profile.
             target_profile = dataset.profile
-            Profile.objects.select_for_update().only("id").get(id=target_profile.id)
 
+        # An API key may only appear on its own profile's data.
+        row_agent_api_key = agent_api_key if target_profile.id == profile.id else None
         row_result = create_profile_dataset_row(
             target_profile,
             str(dataset.key),
             _feedback_dataset_row_data(feedback_record, normalized_source, context_text),
-            agent_api_key=agent_api_key,
+            agent_api_key=row_agent_api_key,
         )
         row = DatasetRow.objects.select_related("dataset").get(id=row_result["row"]["id"])
         row_url = build_absolute_public_url(row.get_absolute_url())
@@ -552,14 +611,7 @@ def submit_profile_feedback(
             FEEDBACK_ROW_URL_METADATA_KEY: row_url,
         }
         feedback_record.save(update_fields=["metadata", "updated_at"])
-        queue_feedback_notification(feedback_record)
-
-    return FeedbackSubmissionResult(
-        feedback=feedback_record,
-        dataset=dataset,
-        row=row,
-        row_url=row_url,
-    )
+    return dataset, row, row_url
 
 
 def hash_agent_api_key(token: str) -> str:

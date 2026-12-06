@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-06
+
+### Security
+
+- Stop returning the operator feedback dataset's private key, row id, and URL to users who submit feedback, and stop recording a submitter's API key as the actor on the operator's dataset.
+
+### Changed
+
+- Read the central feedback dataset key from `ROWSET_FEEDBACK_DATASET_KEY` instead of a hard-coded value. Set it empty to keep each user's feedback in their own account.
+- Keep feedback submissions successful when the copy to the feedback dataset fails. The feedback record is saved and the failure is logged, so clients no longer retry into duplicates.
+
 ## 2026-12-05
 
 - Show dataset creators how to share selected task statuses without exposing internal notes.

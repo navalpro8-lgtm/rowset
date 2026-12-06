@@ -3360,3 +3360,47 @@ def test_profile_search_endpoint_delegates_to_profile_row_search_service(
             5,
         )
     ]
+
+
+@pytest.mark.django_db
+@override_settings(
+    SITE_URL="https://rowset.example",
+    ROWSET_FEEDBACK_DATASET_KEY="035704bd-ff9f-489f-9617-5db646496030",
+)
+def test_agent_feedback_response_hides_operator_dataset(client, django_user_model):
+    from uuid import UUID
+
+    from apps.core.services import FEEDBACK_DATASET_HEADERS, create_agent_api_key
+
+    operator = django_user_model.objects.create_user(
+        username="feedbackoperator", email="operator@example.com", password="password123"
+    )
+    tenant = django_user_model.objects.create_user(
+        username="feedbacktenant", email="tenant@example.com", password="password123"
+    )
+    operator_dataset = Dataset.objects.create(
+        profile=operator.profile,
+        key=UUID("035704bd-ff9f-489f-9617-5db646496030"),
+        name="Feedback",
+        headers=FEEDBACK_DATASET_HEADERS,
+        index_column="feedback_id",
+        row_count=0,
+    )
+    credential = create_agent_api_key(
+        tenant.profile, "Feedback Agent", AgentApiKeyAccessLevel.READ_WRITE
+    )
+
+    response = client.post(
+        "/api/feedback",
+        data=json.dumps({"feedback": "Send this to the operator."}),
+        content_type="application/json",
+        HTTP_AUTHORIZATION=f"Bearer {credential.raw_key}",
+    )
+
+    assert response.status_code == 201
+    payload = response.json()
+    assert payload["dataset"] == ""
+    assert payload["row"] is None
+    assert payload["row_url"] == ""
+    assert str(operator_dataset.key) not in response.content.decode()
+    assert operator_dataset.rows.count() == 1

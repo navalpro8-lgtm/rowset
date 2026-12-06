@@ -727,6 +727,12 @@ CHATWOOT_WEBSITE_TOKEN = env("CHATWOOT_WEBSITE_TOKEN", default="")
 CHATWOOT_HMAC_SECRET = env("CHATWOOT_HMAC_SECRET", default="")
 
 ROWSET_FEEDBACK_APPRISE_URLS = _split_env_urls(env("ROWSET_FEEDBACK_APPRISE_URLS", default=""))
+# Dataset that collects feedback from every user. It belongs to the operator's own
+# profile. Leave empty to store each user's feedback in a dataset on their own profile.
+ROWSET_FEEDBACK_DATASET_KEY = env(
+    "ROWSET_FEEDBACK_DATASET_KEY",
+    default="035704bd-ff9f-489f-9617-5db646496030",
+).strip()
 ROWSET_FEEDBACK_APPRISE_TITLE = env("ROWSET_FEEDBACK_APPRISE_TITLE", default="New Rowset feedback")
 
 

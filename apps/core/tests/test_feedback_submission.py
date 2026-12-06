@@ -5,14 +5,16 @@ from django.test import override_settings
 
 from apps.api.services import DatasetServiceError
 from apps.core import services as core_services
-from apps.core.choices import FeedbackSource
+from apps.core.choices import AgentApiKeyAccessLevel, FeedbackSource
 from apps.core.models import Feedback
 from apps.core.services import (
     FEEDBACK_DATASET_HEADERS,
-    FEEDBACK_DATASET_KEY,
+    create_agent_api_key,
     submit_profile_feedback,
 )
-from apps.datasets.models import Dataset, Project, ProjectSection
+from apps.datasets.models import Dataset, DatasetMutation, Project, ProjectSection
+
+FEEDBACK_DATASET_KEY = "035704bd-ff9f-489f-9617-5db646496030"
 
 
 @pytest.mark.django_db
@@ -110,6 +112,7 @@ def test_submit_profile_feedback_reuses_project_section_and_dataset(
 @pytest.mark.django_db
 @override_settings(
     SITE_URL="https://rowset.example",
+    ROWSET_FEEDBACK_DATASET_KEY=FEEDBACK_DATASET_KEY,
 )
 def test_submit_profile_feedback_writes_to_configured_dataset(django_user_model):
     owner_user = django_user_model.objects.create_user(
@@ -141,12 +144,14 @@ def test_submit_profile_feedback_writes_to_configured_dataset(django_user_model)
 
     row = configured_dataset.rows.get(index_value=str(result.feedback.id))
 
-    assert result.dataset == configured_dataset
+    assert result.dataset is None
+    assert result.row is None
+    assert result.row_url == ""
     assert configured_dataset.profile == owner_user.profile
     assert result.feedback.profile == submitter_user.profile
     assert result.feedback.metadata == {
         "tool": "submit_feedback",
-        "rowset_row_url": result.row_url,
+        "rowset_row_url": f"https://rowset.example{row.get_absolute_url()}",
     }
     assert row.data["user_email"] == "external-agent@example.com"
     assert row.data["profile_id"] == str(submitter_user.profile.id)
@@ -198,17 +203,79 @@ def test_submit_profile_feedback_preserves_feedback_when_dataset_row_write_fails
 
     monkeypatch.setattr("apps.core.services.create_profile_dataset_row", raise_dataset_row_error)
 
-    with pytest.raises(DatasetServiceError, match="Feedback dataset row could not be created"):
-        submit_profile_feedback(
-            profile=profile,
-            feedback="Preserve this feedback even if Rowset row creation fails.",
-            metadata={"tool": "submit_feedback"},
-        )
+    result = submit_profile_feedback(
+        profile=profile,
+        feedback="Preserve this feedback even if Rowset row creation fails.",
+        metadata={"tool": "submit_feedback"},
+    )
 
     feedback = Feedback.objects.get(profile=profile)
+    assert result.feedback == feedback
+    assert (result.dataset, result.row, result.row_url) == (None, None, "")
     assert feedback.feedback == "Preserve this feedback even if Rowset row creation fails."
     assert feedback.metadata == {"tool": "submit_feedback"}
     assert Dataset.objects.count() == 0
+
+
+@pytest.mark.django_db
+@override_settings(ENVIRONMENT="prod", ROWSET_FEEDBACK_DATASET_KEY=FEEDBACK_DATASET_KEY)
+def test_submit_profile_feedback_succeeds_once_when_configured_dataset_is_missing(profile):
+    result = submit_profile_feedback(profile=profile, feedback="Self-hosted note")
+
+    assert Feedback.objects.filter(profile=profile).count() == 1
+    assert (result.dataset, result.row, result.row_url) == (None, None, "")
+    assert Dataset.objects.count() == 0
+
+
+@pytest.mark.django_db
+@override_settings(ROWSET_FEEDBACK_DATASET_KEY="")
+def test_submit_profile_feedback_uses_own_dataset_when_no_key_is_configured(profile):
+    result = submit_profile_feedback(profile=profile, feedback="Own dataset note")
+
+    assert result.dataset.profile == profile
+    assert result.row.dataset == result.dataset
+    assert result.row_url
+
+
+@pytest.mark.django_db
+@override_settings(
+    SITE_URL="https://rowset.example",
+    ROWSET_FEEDBACK_DATASET_KEY=FEEDBACK_DATASET_KEY,
+)
+def test_operator_dataset_never_references_another_profiles_api_key(django_user_model):
+    owner = django_user_model.objects.create_user(
+        username="operator", email="operator@example.com", password="password123"
+    )
+    submitter = django_user_model.objects.create_user(
+        username="tenant", email="tenant@example.com", password="password123"
+    )
+    configured_dataset = Dataset.objects.create(
+        profile=owner.profile,
+        key=UUID(FEEDBACK_DATASET_KEY),
+        name="Feedback",
+        headers=FEEDBACK_DATASET_HEADERS,
+        index_column="feedback_id",
+        row_count=0,
+    )
+    credential = create_agent_api_key(
+        submitter.profile, "Tenant agent", AgentApiKeyAccessLevel.READ_WRITE
+    )
+
+    result = submit_profile_feedback(
+        profile=submitter.profile,
+        feedback="Agent feedback",
+        source=FeedbackSource.API,
+        agent_api_key=credential.agent_api_key,
+    )
+
+    configured_dataset.refresh_from_db()
+    row = configured_dataset.rows.get(index_value=str(result.feedback.id))
+    assert row.created_by_agent_api_key is None
+    assert configured_dataset.updated_by_agent_api_key is None
+    assert not DatasetMutation.objects.filter(
+        dataset=configured_dataset, agent_api_key=credential.agent_api_key
+    ).exists()
+    assert result.feedback.agent_api_key == credential.agent_api_key
 
 
 @pytest.mark.django_db

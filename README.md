@@ -693,6 +693,7 @@ workers share that volume. Django's default media storage uses the separate
 | `MAILGUN_SENDER_DOMAIN` | Optional Mailgun sender domain. Defaults to `mg.lvtd.dev` in settings. |
 | `BUTTONDOWN_API_KEY` | Optional Buttondown integration. |
 | `ROWSET_FEEDBACK_APPRISE_URLS` | Optional comma-separated Apprise URLs for feedback notifications. |
+| `ROWSET_FEEDBACK_DATASET_KEY` | Key of an operator-owned dataset that collects all users' feedback. Set it empty to store each user's feedback in their own account. |
 | `ROWSET_FEEDBACK_APPRISE_TITLE` | Optional Apprise notification title for feedback submissions. |
 | `CHATWOOT_BASE_URL` | Optional Chatwoot support widget base URL. |
 | `CHATWOOT_WEBSITE_TOKEN` | Optional Chatwoot website inbox token. |
