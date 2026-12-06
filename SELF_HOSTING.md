@@ -155,6 +155,10 @@ docker compose -p rowset -f docker-compose-prod.yml exec -T backend \
   python manage.py backfill_dataset_vectors --all --stop-on-error
 ```
 
+Indexing tasks retry provider and Qdrant errors three more times over about two and a half hours.
+After a longer outage, run the same `backfill_dataset_vectors --all` command again to re-index rows
+that were missed; it only upserts points, so it is safe to repeat.
+
 Leave the flag false and use the normal startup command when vector search is not needed.
 
 ## Data, backups, and updates

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-06
+
+### Fixed
+
+- Retry vector indexing, backfill, and delete tasks after embedding-provider or Qdrant errors (5 minutes, 30 minutes, then 2 hours), and record them as failed after the last attempt instead of reporting success. Document `backfill_dataset_vectors --all` as the repair step after a longer outage.
+
 ## 2026-12-05
 
 - Show dataset creators how to share selected task statuses without exposing internal notes.

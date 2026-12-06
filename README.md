@@ -743,6 +743,15 @@ make manage backfill_dataset_vectors --all --dry-run
 make manage backfill_dataset_vectors --all --stop-on-error
 ```
 
+Vector indexing and delete tasks retry provider and Qdrant errors on their own: up to three more
+attempts after 5 minutes, 30 minutes, and 2 hours. A task that still fails is recorded as failed in
+Django-Q. After a longer embedding-provider or Qdrant outage, repair any gaps by running the same
+backfill again. It only upserts points, so it is safe to repeat:
+
+```bash
+make manage backfill_dataset_vectors --all
+```
+
 ### Observability and runtime
 
 | Variable | Description |

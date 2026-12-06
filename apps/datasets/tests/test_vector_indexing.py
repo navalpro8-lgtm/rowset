@@ -348,3 +348,132 @@ def test_backfill_dataset_vectors_command_exits_nonzero_on_partial_failures(
 
     with pytest.raises(CommandError, match="1 indexed, 1 failed, 2 row"):
         call_command("backfill_dataset_vectors", str(dataset.key))
+
+
+def _capture_vector_retries(monkeypatch):
+    scheduled = []
+
+    def fake_schedule(task_path, *args, **kwargs):
+        scheduled.append((task_path, args, kwargs["attempt"], kwargs["repeats"]))
+
+    monkeypatch.setattr("apps.datasets.tasks.schedule", fake_schedule)
+    return scheduled
+
+
+@override_settings(ROWSET_VECTOR_SEARCH_ENABLED=True)
+def test_index_row_task_schedules_retry_on_embedding_error(rows, monkeypatch):
+    from apps.datasets.embeddings import EmbeddingProviderError
+    from apps.datasets.tasks import index_dataset_row_vector as index_task
+
+    def failing_index(row):
+        raise EmbeddingProviderError("provider unavailable")
+
+    monkeypatch.setattr("apps.datasets.tasks.index_dataset_row_vector_service", failing_index)
+    scheduled = _capture_vector_retries(monkeypatch)
+
+    index_task(rows[0].id)
+
+    assert scheduled == [("apps.datasets.tasks.index_dataset_row_vector", (rows[0].id,), 2, 1)]
+
+
+@override_settings(ROWSET_VECTOR_SEARCH_ENABLED=True)
+def test_index_row_task_raises_after_final_attempt(rows, monkeypatch):
+    from apps.datasets import tasks
+    from apps.datasets.vector_search import VectorStoreError
+
+    def failing_index(row):
+        raise VectorStoreError("qdrant unavailable")
+
+    monkeypatch.setattr("apps.datasets.tasks.index_dataset_row_vector_service", failing_index)
+    scheduled = _capture_vector_retries(monkeypatch)
+
+    with pytest.raises(VectorStoreError):
+        tasks.index_dataset_row_vector(rows[0].id, attempt=tasks.VECTOR_TASK_MAX_ATTEMPTS)
+
+    assert scheduled == []
+
+
+@override_settings(ROWSET_VECTOR_SEARCH_ENABLED=True)
+def test_index_row_task_propagates_unexpected_errors_without_retry(rows, monkeypatch):
+    from apps.datasets.tasks import index_dataset_row_vector as index_task
+
+    def broken_index(row):
+        raise ValueError("bug")
+
+    monkeypatch.setattr("apps.datasets.tasks.index_dataset_row_vector_service", broken_index)
+    scheduled = _capture_vector_retries(monkeypatch)
+
+    with pytest.raises(ValueError):
+        index_task(rows[0].id)
+
+    assert scheduled == []
+
+
+@override_settings(ROWSET_VECTOR_SEARCH_ENABLED=True)
+def test_backfill_task_retries_when_rows_fail_to_index(dataset, monkeypatch):
+    from apps.datasets import tasks
+
+    monkeypatch.setattr(
+        "apps.datasets.tasks.backfill_dataset_vectors",
+        lambda task_dataset: VectorBackfillResult(rows_seen=2, indexed=1, failed=1),
+    )
+    scheduled = _capture_vector_retries(monkeypatch)
+
+    tasks.backfill_dataset_vectors_task(dataset.id)
+
+    assert scheduled == [("apps.datasets.tasks.backfill_dataset_vectors_task", (dataset.id,), 2, 1)]
+
+    with pytest.raises(tasks.VectorIndexIncompleteError):
+        tasks.backfill_dataset_vectors_task(dataset.id, attempt=tasks.VECTOR_TASK_MAX_ATTEMPTS)
+
+
+@override_settings(ROWSET_VECTOR_SEARCH_ENABLED=True)
+def test_delete_row_vectors_task_schedules_retry_on_store_error(dataset, rows, monkeypatch):
+    from apps.datasets.tasks import delete_dataset_row_vectors as delete_task
+    from apps.datasets.vector_search import VectorStoreError
+
+    def failing_delete(task_dataset, row_ids):
+        raise VectorStoreError("qdrant unavailable")
+
+    monkeypatch.setattr("apps.datasets.tasks.delete_dataset_row_vectors_service", failing_delete)
+    scheduled = _capture_vector_retries(monkeypatch)
+
+    delete_task(dataset.id, [rows[0].id])
+
+    assert scheduled == [
+        ("apps.datasets.tasks.delete_dataset_row_vectors", (dataset.id, [rows[0].id]), 2, 1)
+    ]
+
+
+def test_vector_retry_delays_back_off():
+    from datetime import timedelta
+
+    from apps.datasets.tasks import _retry_delay
+
+    assert [_retry_delay(attempt) for attempt in (1, 2, 3, 4)] == [
+        timedelta(minutes=5),
+        timedelta(minutes=30),
+        timedelta(hours=2),
+        timedelta(hours=2),
+    ]
+
+
+@override_settings(ROWSET_VECTOR_SEARCH_ENABLED=True)
+def test_index_row_retry_creates_one_shot_django_q_schedule(rows, monkeypatch):
+    from django_q.models import Schedule
+
+    from apps.datasets.embeddings import EmbeddingProviderError
+    from apps.datasets.tasks import index_dataset_row_vector as index_task
+
+    def failing_index(row):
+        raise EmbeddingProviderError("provider unavailable")
+
+    monkeypatch.setattr("apps.datasets.tasks.index_dataset_row_vector_service", failing_index)
+
+    index_task(rows[0].id)
+
+    retry = Schedule.objects.get(func="apps.datasets.tasks.index_dataset_row_vector")
+    assert retry.schedule_type == Schedule.ONCE
+    assert retry.repeats == 1
+    assert retry.next_run > timezone.now()
+    assert "'attempt': 2" in retry.kwargs
