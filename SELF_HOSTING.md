@@ -71,6 +71,10 @@ EOF
 chmod 600 .env
 ```
 
+Redis backs both the background job queue and the shared Django cache (cache keys use the
+`rowset-cache` prefix), so the `REDIS_*` values above are all it needs. `/api/healthcheck`
+returns 503 with `"redis": false` when Redis or the job broker is unreachable.
+
 Replace `rowset.example.com` before continuing. Never commit `.env`, paste it into chat, or share a
 fully interpolated Compose configuration.
 

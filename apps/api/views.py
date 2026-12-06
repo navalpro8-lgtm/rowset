@@ -7,6 +7,7 @@ from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils.cache import patch_vary_headers
 from django.utils.http import content_disposition_header
 from django.views.decorators.csrf import csrf_exempt
+from django_q.brokers import get_broker
 from ninja import Header, NinjaAPI
 from ninja.errors import HttpError
 from ninja.responses import Status
@@ -322,7 +323,9 @@ def healthcheck(request: HttpRequest):
         retrieved_value = cache.get(cache_key)
 
         if retrieved_value == cache_value:
-            checks["redis"] = True
+            # The cache round trip alone is not enough: background work depends on
+            # the Django-Q broker connection, so ping that too.
+            checks["redis"] = bool(get_broker().ping())
         else:
             logger.error(
                 "Healthcheck failed: Redis value mismatch",
@@ -347,7 +350,9 @@ def healthcheck(request: HttpRequest):
         return payload
 
     logger.error("Healthcheck failed", **checks)
-    return 503, payload
+    # Return the response directly: the route declares no 503 schema, so returning
+    # (503, payload) raised a Ninja ConfigError and surfaced as a 500.
+    return JsonResponse(payload, status=503)
 
 
 @api.post(

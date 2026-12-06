@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-06
+
+### Fixed
+
+- Use Redis as the shared Django cache so Stripe webhook de-duplication works across gunicorn workers.
+- Make `/api/healthcheck` return 503 with `"redis": false` when Redis or the Django-Q broker is down. It previously reported Redis healthy from a per-process memory cache, and its 503 path raised a server error.
+
 ## 2026-12-05
 
 - Show dataset creators how to share selected task statuses without exposing internal notes.

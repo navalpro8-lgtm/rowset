@@ -537,6 +537,24 @@ REDIS_PASSWORD = env("REDIS_PASSWORD", default="")
 REDIS_DB = env("REDIS_DB", default="0")
 REDIS_URL = f"redis://:{REDIS_PASSWORD}@{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
 
+# Shared cache across gunicorn workers. Keys use their own prefix so they never
+# collide with the Django-Q broker keys in the same Redis database. Tests keep a
+# per-process in-memory cache so cached values never leak between test runs.
+if ENVIRONMENT == "test":
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        }
+    }
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_URL,
+            "KEY_PREFIX": "rowset-cache",
+        }
+    }
+
 if ENVIRONMENT == "prod":
     _validate_production_configuration()
 

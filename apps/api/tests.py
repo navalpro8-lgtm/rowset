@@ -3360,3 +3360,50 @@ def test_profile_search_endpoint_delegates_to_profile_row_search_service(
             5,
         )
     ]
+
+
+class _FakeBroker:
+    def __init__(self, error: Exception | None = None):
+        self.error = error
+
+    def ping(self):
+        if self.error:
+            raise self.error
+        return True
+
+
+@pytest.mark.django_db
+def test_healthcheck_reports_healthy_when_database_cache_and_broker_respond(client, monkeypatch):
+    monkeypatch.setattr("apps.api.views.get_broker", lambda: _FakeBroker())
+
+    response = client.get("/api/healthcheck")
+
+    assert response.status_code == 200
+    assert response.json() == {"healthy": True, "checks": {"database": True, "redis": True}}
+
+
+@pytest.mark.django_db
+def test_healthcheck_returns_503_when_broker_is_down(client, monkeypatch):
+    monkeypatch.setattr(
+        "apps.api.views.get_broker",
+        lambda: _FakeBroker(ConnectionError("redis unavailable")),
+    )
+
+    response = client.get("/api/healthcheck")
+
+    assert response.status_code == 503
+    assert response.json() == {"healthy": False, "checks": {"database": True, "redis": False}}
+
+
+@pytest.mark.django_db
+def test_healthcheck_returns_503_when_cache_is_down(client, monkeypatch):
+    def cache_down(*args, **kwargs):
+        raise ConnectionError("redis unavailable")
+
+    monkeypatch.setattr("apps.api.views.cache.set", cache_down)
+    monkeypatch.setattr("apps.api.views.get_broker", lambda: _FakeBroker())
+
+    response = client.get("/api/healthcheck")
+
+    assert response.status_code == 503
+    assert response.json()["checks"]["redis"] is False
