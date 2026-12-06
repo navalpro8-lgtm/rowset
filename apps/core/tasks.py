@@ -17,6 +17,10 @@ from apps.core.models import Feedback, Profile
 from rowset.utils import get_rowset_logger
 
 logger = get_rowset_logger(__name__)
+
+BUTTONDOWN_SUBSCRIBERS_URL = "https://api.buttondown.email/v1/subscribers"
+BUTTONDOWN_REQUEST_TIMEOUT_SECONDS = 10
+BUTTONDOWN_ALREADY_SUBSCRIBED_CODES = {"email_already_exists", "subscriber_already_exists"}
 _POSTHOG_DURABLE_EVENTS = frozenset(
     {
         "rowset_signup_completed",
@@ -130,13 +134,47 @@ def add_email_to_buttondown(email, tag):
         "type": "regular",
     }
 
-    r = requests.post(
-        "https://api.buttondown.email/v1/subscribers",
-        headers={"Authorization": f"Token {settings.BUTTONDOWN_API_KEY}"},
-        json=data,
-    )
+    try:
+        response = requests.post(
+            BUTTONDOWN_SUBSCRIBERS_URL,
+            headers={"Authorization": f"Token {settings.BUTTONDOWN_API_KEY}"},
+            json=data,
+            timeout=BUTTONDOWN_REQUEST_TIMEOUT_SECONDS,
+        )
+    except requests.RequestException as exc:
+        logger.warning(
+            "Buttondown subscriber request failed",
+            tag=tag,
+            error_type=type(exc).__name__,
+        )
+        return "Buttondown subscriber request failed."
 
-    return r.json()
+    if response.ok:
+        return "Added email to Buttondown."
+
+    if _is_buttondown_already_subscribed(response):
+        return "Email is already subscribed on Buttondown."
+
+    logger.warning(
+        "Buttondown subscriber request was rejected",
+        tag=tag,
+        status_code=response.status_code,
+    )
+    return f"Buttondown subscriber request was rejected with status {response.status_code}."
+
+
+def _is_buttondown_already_subscribed(response) -> bool:
+    if response.status_code not in {400, 409}:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    if isinstance(body, dict):
+        code = str(body.get("code", ""))
+        if code in BUTTONDOWN_ALREADY_SUBSCRIBED_CODES:
+            return True
+    return "already" in str(body).lower()
 
 
 def track_activation_event(

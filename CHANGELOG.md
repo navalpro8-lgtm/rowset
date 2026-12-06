@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-06
+
+### Fixed
+
+- Time out Buttondown newsletter signups after 10 seconds so a stalled request no longer holds a background worker, and treat already-subscribed addresses as success.
+
 ## 2026-12-05
 
 - Show dataset creators how to share selected task statuses without exposing internal notes.

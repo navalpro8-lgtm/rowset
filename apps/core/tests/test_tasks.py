@@ -139,3 +139,80 @@ def test_track_user_logged_in_event_omits_private_account_properties(monkeypatch
             },
         )
     ]
+
+
+class _FakeButtondownResponse:
+    def __init__(self, status_code, body=None):
+        self.status_code = status_code
+        self.ok = 200 <= status_code < 300
+        self._body = body
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("no json body")
+        return self._body
+
+
+@override_settings(BUTTONDOWN_API_KEY="bd_test")
+def test_add_email_to_buttondown_sets_timeout_and_reports_success(monkeypatch):
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(kwargs)
+        return _FakeButtondownResponse(201, {"id": "sub_1", "email_address": "a@example.com"})
+
+    monkeypatch.setattr(tasks.requests, "post", post)
+
+    result = tasks.add_email_to_buttondown("a@example.com", tag="user")
+
+    assert result == "Added email to Buttondown."
+    assert calls[0]["timeout"] == tasks.BUTTONDOWN_REQUEST_TIMEOUT_SECONDS
+    assert "a@example.com" not in result
+
+
+@override_settings(BUTTONDOWN_API_KEY="bd_test")
+def test_add_email_to_buttondown_treats_already_subscribed_as_success(monkeypatch):
+    monkeypatch.setattr(
+        tasks.requests,
+        "post",
+        lambda url, **kwargs: _FakeButtondownResponse(
+            400, {"code": "email_already_exists", "detail": "That email already exists."}
+        ),
+    )
+
+    result = tasks.add_email_to_buttondown("a@example.com", tag="user")
+
+    assert result == "Email is already subscribed on Buttondown."
+
+
+@override_settings(BUTTONDOWN_API_KEY="bd_test")
+def test_add_email_to_buttondown_logs_status_without_email(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(
+        tasks.requests,
+        "post",
+        lambda url, **kwargs: _FakeButtondownResponse(500, {"detail": "boom"}),
+    )
+    monkeypatch.setattr(
+        tasks.logger, "warning", lambda message, **kwargs: warnings.append((message, kwargs))
+    )
+
+    result = tasks.add_email_to_buttondown("a@example.com", tag="user")
+
+    assert "500" in result
+    assert warnings == [
+        ("Buttondown subscriber request was rejected", {"tag": "user", "status_code": 500})
+    ]
+    assert "a@example.com" not in repr(warnings)
+
+
+@override_settings(BUTTONDOWN_API_KEY="bd_test")
+def test_add_email_to_buttondown_handles_timeout(monkeypatch):
+    def post(url, **kwargs):
+        raise tasks.requests.Timeout("read timed out")
+
+    monkeypatch.setattr(tasks.requests, "post", post)
+
+    result = tasks.add_email_to_buttondown("a@example.com", tag="user")
+
+    assert result == "Buttondown subscriber request failed."
