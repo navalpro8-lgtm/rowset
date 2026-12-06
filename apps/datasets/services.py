@@ -6,6 +6,7 @@ import io
 import json
 import re
 import sqlite3
+import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -57,6 +58,7 @@ from apps.datasets.constants import (
     MAX_DATASET_AUDIO_BYTES,
     MAX_DATASET_IMAGE_BYTES,
     MAX_DATASET_IMAGE_PIXELS,
+    MAX_HEADER_LENGTH,
 )
 from apps.datasets.embeddings import (
     EmbeddingProvider,
@@ -2780,6 +2782,10 @@ def generated_index_column_schema() -> dict[str, str]:
     return {COLUMN_SCHEMA_TYPE_KEY: DatasetColumnType.INTEGER}
 
 
+def _has_control_character(value: str) -> bool:
+    return any(unicodedata.category(character) == "Cc" for character in value)
+
+
 def _validate_headers(headers: list[str] | None, file_kind: str = "CSV") -> list[str]:
     if not headers:
         raise DatasetValidationError(f"Could not find any {file_kind.lower()} headers.")
@@ -2787,6 +2793,19 @@ def _validate_headers(headers: list[str] | None, file_kind: str = "CSV") -> list
     cleaned = [(header or "").strip() for header in headers]
     if any(not header for header in cleaned):
         raise DatasetValidationError(f"Every {file_kind.lower()} column needs a non-empty header.")
+
+    too_long = [header for header in cleaned if len(header) > MAX_HEADER_LENGTH]
+    if too_long:
+        raise DatasetValidationError(
+            f"{file_kind} headers can be at most {MAX_HEADER_LENGTH} characters. "
+            f"A header starting '{too_long[0][:40]}' has {len(too_long[0])}."
+        )
+
+    if any(_has_control_character(header) for header in cleaned):
+        raise DatasetValidationError(
+            f"{file_kind} headers cannot contain control characters such as NUL, tab, "
+            "or line breaks."
+        )
 
     duplicates = sorted({header for header in cleaned if cleaned.count(header) > 1})
     if duplicates:

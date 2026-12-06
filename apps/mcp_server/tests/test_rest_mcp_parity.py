@@ -449,3 +449,32 @@ def test_rest_and_mcp_missing_dataset_share_not_found_error_path(
     mcp_error = _extract_mcp_error_payload(exc_info.value)
     assert mcp_error["code"] == "DATASET_NOT_FOUND"
     assert mcp_error["details"]["http_status"] == rest_response.status_code
+
+
+def test_rest_and_mcp_reject_oversized_index_values_with_validation_error(
+    client,
+    django_user_model,
+    monkeypatch,
+):
+    profile = create_profile_with_api_key(django_user_model)
+    _authenticate_mcp_as(monkeypatch, profile)
+    payload = {
+        "headers": ["sku", "name"],
+        "index_column": "sku",
+        "rows": [{"sku": "s" * 1025, "name": "Too long"}],
+    }
+
+    rest_response = client.post(
+        "/api/datasets",
+        data={"name": "REST Limits", **payload},
+        content_type="application/json",
+        HTTP_AUTHORIZATION=_bearer(profile),
+    )
+    with pytest.raises(Exception) as exc_info:
+        mcp_server.create_dataset(name="MCP Limits", **payload)
+
+    assert rest_response.status_code == 400
+    mcp_error = _extract_mcp_error_payload(exc_info.value)
+    assert mcp_error["code"] == "VALIDATION_ERROR"
+    assert mcp_error["message"] == rest_response.json()["detail"]
+    assert "1024" in mcp_error["message"]

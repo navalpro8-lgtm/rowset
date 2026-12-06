@@ -111,6 +111,11 @@ Content-Type: application/json
 
 Send a dataset name plus `headers`, `rows`, or both. Initial creation accepts up to 1,000 rows; add more rows afterward with the row create endpoint. If `index_column` is omitted, Rowset adds a generated `rowset_id` column so the dataset is ready to use immediately. Rowset infers column types from supplied rows; pass `column_types` to override them or add column descriptions for agents.
 
+Size limits: headers and column names can be at most 255 characters and cannot contain control
+characters such as NUL, tab, or line breaks. Index values can be at most 1,024 characters. Cell
+values cannot contain the NUL character (`\u0000`). Requests that break these limits return `400`
+(REST) or a `VALIDATION_ERROR` tool error (MCP) naming the limit.
+
 Use `description`, `instructions`, and `metadata` when an agent should remember
 how to use the dataset. For example, a task board can store status rules,
 priority conventions, or review steps in dataset metadata instead of requiring

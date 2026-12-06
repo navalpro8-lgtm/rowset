@@ -38,6 +38,7 @@ from apps.api.row_mutations import (
     profile_has_row_mutation,
     stringify_cell,
     track_dataset_row_mutation,
+    validate_index_value_length,
 )
 from apps.api.row_mutations import (
     create_dataset_row as create_api_dataset_row,
@@ -2518,6 +2519,7 @@ def create_profile_dataset(
             index_value = row_data.get(index_column, "").strip()
             if not index_value:
                 raise DatasetServiceError(400, f"Index column '{index_column}' is required.")
+            validate_index_value_length(index_column, index_value)
             serialized_data = {header: row_data.get(header, "") for header in writable_headers}
 
         if index_value in seen_index_values:

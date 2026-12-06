@@ -327,3 +327,140 @@ def test_paid_account_can_create_more_than_free_dataset_and_row_limits(profile):
     dataset = Dataset.objects.get(key=result["dataset"]["key"])
     assert dataset.row_count == 51
     assert Dataset.objects.filter(profile=profile).count() == 3
+
+
+def _create_dataset(api_client, **payload):
+    return api_client.post(
+        "/api/datasets",
+        data={"name": "Limits", **payload},
+        content_type="application/json",
+    )
+
+
+def test_dataset_create_rejects_header_longer_than_limit(api_client):
+    long_header = "h" * 256
+
+    response = _create_dataset(
+        api_client, headers=[long_header, "name"], index_column=long_header, rows=[]
+    )
+
+    assert response.status_code == 400
+    assert "at most 255 characters" in response.json()["detail"]
+    assert not Dataset.objects.filter(name="Limits").exists()
+
+
+@pytest.mark.parametrize("bad_header", ["na\x00me", "na\tme", "na\nme"])
+def test_dataset_create_rejects_control_characters_in_headers(api_client, bad_header):
+    response = _create_dataset(api_client, headers=["sku", bad_header], index_column="sku")
+
+    assert response.status_code == 400
+    assert "control characters" in response.json()["detail"]
+
+
+def test_dataset_create_rejects_index_value_longer_than_limit(api_client):
+    response = _create_dataset(
+        api_client,
+        headers=["sku", "name"],
+        index_column="sku",
+        rows=[{"sku": "s" * 1025, "name": "Too long"}],
+    )
+
+    assert response.status_code == 400
+    assert "at most 1024 characters" in response.json()["detail"]
+
+
+def test_dataset_create_accepts_index_value_at_limit(api_client):
+    response = _create_dataset(
+        api_client,
+        headers=["sku", "name"],
+        index_column="sku",
+        rows=[{"sku": "s" * 1024, "name": "Exactly at the limit"}],
+    )
+
+    assert response.status_code == 201
+
+
+def test_dataset_create_rejects_nul_in_cell_values(api_client):
+    response = _create_dataset(
+        api_client,
+        headers=["sku", "name"],
+        index_column="sku",
+        rows=[{"sku": "A-1", "name": "bad\x00value"}],
+    )
+
+    assert response.status_code == 400
+    assert "NUL" in response.json()["detail"]
+
+
+def test_row_writes_reject_long_index_values_and_nul(api_client):
+    created = _create_dataset(
+        api_client,
+        headers=["sku", "name"],
+        index_column="sku",
+        rows=[{"sku": "A-1", "name": "Adapter"}],
+    ).json()
+    dataset_key = created["dataset"]["key"]
+    row_id = Dataset.objects.get(key=dataset_key).rows.get(index_value="A-1").id
+
+    long_index = api_client.post(
+        f"/api/datasets/{dataset_key}/rows",
+        data={"data": {"sku": "x" * 1025, "name": "Long"}},
+        content_type="application/json",
+    )
+    nul_cell = api_client.post(
+        f"/api/datasets/{dataset_key}/rows",
+        data={"data": {"sku": "B-2", "name": "nul\x00"}},
+        content_type="application/json",
+    )
+
+    assert long_index.status_code == 400
+    assert "at most 1024 characters" in long_index.json()["detail"]
+    assert nul_cell.status_code == 400
+    assert "NUL" in nul_cell.json()["detail"]
+    dataset = Dataset.objects.get(key=dataset_key)
+    assert list(dataset.rows.values_list("index_value", flat=True)) == ["A-1"]
+    patched = api_client.patch(
+        f"/api/datasets/{dataset_key}/rows/{row_id}",
+        data={"data": {"sku": "y" * 1025}},
+        content_type="application/json",
+    )
+    assert patched.status_code == 400
+    assert "at most 1024 characters" in patched.json()["detail"]
+
+
+def test_long_column_name_within_limit_does_not_overflow_history(api_client):
+    created = _create_dataset(
+        api_client,
+        headers=["sku", "name"],
+        index_column="sku",
+        rows=[{"sku": "A-1", "name": "Adapter"}],
+    ).json()
+    dataset_key = created["dataset"]["key"]
+    column_name = "c" * 250
+
+    response = api_client.post(
+        f"/api/datasets/{dataset_key}/columns",
+        data={"name": column_name},
+        content_type="application/json",
+    )
+
+    assert response.status_code in {200, 201}
+    dataset = Dataset.objects.get(key=dataset_key)
+    assert column_name in dataset.headers
+    mutation = dataset.mutations.order_by("-id").first()
+    assert len(mutation.summary) <= 255
+
+
+def test_column_add_rejects_name_longer_than_limit(api_client):
+    created = _create_dataset(
+        api_client, headers=["sku"], index_column="sku", rows=[{"sku": "A-1"}]
+    ).json()
+
+    response = api_client.post(
+        f"/api/datasets/{created['dataset']['key']}/columns",
+        data={"name": "c" * 256},
+        content_type="application/json",
+    )
+
+    assert response.status_code == 400
+    assert "at most 255 characters" in response.json()["detail"]

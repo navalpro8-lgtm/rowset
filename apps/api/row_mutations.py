@@ -8,6 +8,7 @@ from apps.api.errors import DatasetServiceError
 from apps.core.analytics import ROWSET_DATASET_ROW_MUTATED, agent_api_key_tracking_properties
 from apps.core.models import AgentApiKey, Profile
 from apps.datasets.choices import DatasetMutationType
+from apps.datasets.constants import MAX_INDEX_VALUE_LENGTH
 from apps.datasets.history import record_dataset_mutation
 from apps.datasets.models import Dataset, DatasetAsset, DatasetMutation, DatasetRow
 from apps.datasets.services import (
@@ -29,7 +30,21 @@ RowData = dict[str, str]
 def stringify_cell(value: object) -> str:
     if value is None:
         return ""
-    return str(value)
+    text = str(value)
+    if "\x00" in text:
+        # PostgreSQL JSONB cannot store U+0000, so reject it with a clear error
+        # instead of letting the write fail as a database error.
+        raise DatasetServiceError(400, "Cell values cannot contain the NUL character (\\u0000).")
+    return text
+
+
+def validate_index_value_length(index_column: str, index_value: str) -> None:
+    if len(index_value) > MAX_INDEX_VALUE_LENGTH:
+        raise DatasetServiceError(
+            400,
+            f"Index column '{index_column}' values can be at most "
+            f"{MAX_INDEX_VALUE_LENGTH} characters; got {len(index_value)}.",
+        )
 
 
 def normalize_row_data_for_headers(data: RowWritePayload, headers: Iterable[str]) -> RowData:
@@ -344,6 +359,7 @@ def _required_create_index_value(dataset: Dataset, serialized_data: RowData) -> 
             400,
             f"Index column '{dataset.index_column}' is required.",
         )
+    validate_index_value_length(dataset.index_column, index_value)
     return index_value
 
 
@@ -437,6 +453,7 @@ def _apply_index_patch(
             400,
             f"Index column '{dataset.index_column}' cannot be blank.",
         )
+    validate_index_value_length(dataset.index_column, index_value)
     if dataset.rows.exclude(id=row.id).filter(index_value=index_value).exists():
         raise DatasetServiceError(409, f"Row with index '{index_value}' already exists.")
 

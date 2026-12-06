@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-06
+
+### Fixed
+
+- Return a clear `400` (REST) or `VALIDATION_ERROR` (MCP) for headers longer than 255 characters, headers with control characters, index values longer than 1,024 characters, and cells containing NUL. These previously reached the database and failed as server errors.
+
 ## 2026-12-05
 
 - Show dataset creators how to share selected task statuses without exposing internal notes.
