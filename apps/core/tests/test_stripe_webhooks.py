@@ -229,3 +229,74 @@ def test_handle_payment_failed_tracks_revenue_failure(profile, monkeypatch):
             {"currency": "usd", "amount_due": 5000, "attempt_count": 2},
         )
     ]
+
+
+@pytest.mark.django_db
+def test_deleted_event_for_another_subscription_does_not_churn_current_one(
+    sync_state_transitions, profile
+):
+    Profile.objects.filter(id=profile.id).update(
+        stripe_customer_id="cus_two_subs",
+        stripe_subscription_id="sub_current",
+        state=ProfileStates.SUBSCRIBED,
+    )
+
+    event = build_subscription_event(
+        status="canceled",
+        customer_id="cus_two_subs",
+        subscription_id="sub_abandoned",
+        ended_at=1_700_000_200,
+    )
+
+    handle_deleted_subscription(event)
+
+    profile.refresh_from_db()
+    assert profile.state == ProfileStates.SUBSCRIBED
+    assert profile.stripe_subscription_id == "sub_current"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status", ["canceled", "unpaid", "incomplete_expired"])
+def test_updated_ended_event_for_another_subscription_does_not_churn_current_one(
+    sync_state_transitions, profile, status
+):
+    Profile.objects.filter(id=profile.id).update(
+        stripe_customer_id="cus_two_subs",
+        stripe_subscription_id="sub_current",
+        state=ProfileStates.SUBSCRIBED,
+    )
+
+    event = build_subscription_event(
+        status=status,
+        customer_id="cus_two_subs",
+        subscription_id="sub_abandoned",
+    )
+
+    handle_updated_subscription(event)
+
+    profile.refresh_from_db()
+    assert profile.state == ProfileStates.SUBSCRIBED
+    assert profile.stripe_subscription_id == "sub_current"
+
+
+@pytest.mark.django_db
+def test_updated_active_event_for_a_new_subscription_still_replaces_the_current_one(
+    sync_state_transitions, profile
+):
+    Profile.objects.filter(id=profile.id).update(
+        stripe_customer_id="cus_resub",
+        stripe_subscription_id="sub_old",
+        state=ProfileStates.CHURNED,
+    )
+
+    event = build_subscription_event(
+        status="active",
+        customer_id="cus_resub",
+        subscription_id="sub_new",
+    )
+
+    handle_updated_subscription(event)
+
+    profile.refresh_from_db()
+    assert profile.state == ProfileStates.SUBSCRIBED
+    assert profile.stripe_subscription_id == "sub_new"

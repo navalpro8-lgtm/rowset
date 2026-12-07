@@ -94,6 +94,18 @@ def update_profile_stripe_ids(profile, customer_id=None, subscription_id=None):
         profile.save(update_fields=update_fields)
 
 
+def _is_for_other_subscription(profile, subscription_id):
+    """True when the profile already tracks a different subscription than the event's.
+
+    A customer can end up with a second or abandoned subscription. Its end events
+    must not churn the subscription the profile is actually using.
+    """
+    current_subscription_id = profile.stripe_subscription_id
+    return bool(
+        current_subscription_id and subscription_id and current_subscription_id != subscription_id
+    )
+
+
 def get_subscription_target_state(subscription_data, previous_status=None):
     status = subscription_data.get("status")
     cancel_at_period_end = subscription_data.get("cancel_at_period_end")
@@ -210,6 +222,22 @@ def handle_updated_subscription(event):
         )
         return
 
+    if subscription_data.get("status") in {
+        "canceled",
+        "unpaid",
+        "incomplete_expired",
+    } and _is_for_other_subscription(profile, subscription_id):
+        logger.info(
+            "Ignoring ended subscription that is not the profile's current one",
+            webhook="handle_updated_subscription",
+            event_id=event_id,
+            profile_id=profile.id,
+            subscription_id=subscription_id,
+            current_subscription_id=profile.stripe_subscription_id,
+            status=subscription_data.get("status"),
+        )
+        return
+
     update_profile_stripe_ids(profile, customer_id=customer_id, subscription_id=subscription_id)
 
     previous_attributes = event.get("data", {}).get("previous_attributes", {}) or {}
@@ -300,6 +328,17 @@ def handle_deleted_subscription(event):
             event_id=event_id,
             subscription_id=subscription_id,
             customer_id=customer_id,
+        )
+        return
+
+    if _is_for_other_subscription(profile, subscription_id):
+        logger.info(
+            "Ignoring deleted subscription that is not the profile's current one",
+            webhook="handle_deleted_subscription",
+            event_id=event_id,
+            profile_id=profile.id,
+            subscription_id=subscription_id,
+            current_subscription_id=profile.stripe_subscription_id,
         )
         return
 
