@@ -848,3 +848,73 @@ def test_dataset_owner_can_update_column_types_from_settings(auth_client, profil
     mutation = dataset.mutations.get(mutation_type=DatasetMutationType.COLUMN_TYPES_UPDATED)
     assert mutation.actor_label == "Account"
     assert mutation.metadata["updated_columns"] == ["email", "name"]
+
+
+def test_column_rewrites_handle_mixed_stored_values_and_leave_other_datasets_alone(
+    api_client, profile
+):
+    dataset = Dataset.objects.create(
+        profile=profile,
+        name="Mixed values",
+        headers=["name", "email"],
+        index_column="email",
+        row_count=5,
+    )
+    other = Dataset.objects.create(
+        profile=profile,
+        name="Other",
+        headers=["name", "email"],
+        index_column="email",
+        row_count=1,
+    )
+    stored_names = ["Ada", None, 10, True, None]
+    for number, stored_name in enumerate(stored_names, start=1):
+        data = {"email": f"user{number}@example.com"}
+        if number != 5:
+            data["name"] = stored_name
+        DatasetRow.objects.create(
+            dataset=dataset,
+            row_number=number,
+            index_value=data["email"],
+            data=data,
+        )
+    other_row = DatasetRow.objects.create(
+        dataset=other,
+        row_number=1,
+        index_value="other@example.com",
+        data={"name": "Keep", "email": "other@example.com"},
+    )
+
+    rename = api_client.post(
+        f"/api/datasets/{dataset.key}/columns/rename",
+        data={"old_name": "name", "new_name": "full_name"},
+        content_type="application/json",
+    )
+
+    assert rename.status_code == 200
+    renamed = [row.data["full_name"] for row in dataset.rows.order_by("row_number")]
+    assert renamed == ["Ada", "", "10", "True", ""]
+    assert all("name" not in row.data for row in dataset.rows.all())
+    dataset.refresh_from_db()
+    assert [row["full_name"] for row in dataset.preview_rows] == renamed
+
+    add = api_client.post(
+        f"/api/datasets/{dataset.key}/columns",
+        data={"name": "plan", "type": "text", "default_value": "free"},
+        content_type="application/json",
+    )
+
+    assert add.status_code == 200
+    assert {row.data["plan"] for row in dataset.rows.all()} == {"free"}
+
+    drop = api_client.post(
+        f"/api/datasets/{dataset.key}/columns/drop",
+        data={"name": "plan"},
+        content_type="application/json",
+    )
+
+    assert drop.status_code == 200
+    assert all("plan" not in row.data for row in dataset.rows.all())
+    other_row.refresh_from_db()
+    assert other_row.data == {"name": "Keep", "email": "other@example.com"}
+    assert other_row.updated_at is not None

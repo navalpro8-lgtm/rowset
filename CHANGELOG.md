@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-07
+
+- Make adding, renaming and dropping a column on a large dataset much faster by rewriting rows in the database instead of in Python.
+
 ## 2026-12-05
 
 - Show dataset creators how to share selected task statuses without exposing internal notes.

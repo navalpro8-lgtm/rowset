@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.storage import storages
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import (
     Case,
     Count,
@@ -2861,18 +2861,17 @@ def _transform_dataset_rows(
     transform,
     *,
     agent_api_key: AgentApiKey | None,
+    rows=None,
 ) -> list[dict[str, str]]:
     batch_size = 1000
     batch = []
-    preview_rows = []
     now = timezone.now()
-    for row in dataset.rows.order_by("row_number", "id").iterator(chunk_size=batch_size):
+    source_rows = dataset.rows.all() if rows is None else rows
+    for row in source_rows.order_by("row_number", "id").iterator(chunk_size=batch_size):
         row.data = transform(row.data or {})
         row.updated_by_agent_api_key = agent_api_key
         row.updated_at = now
         batch.append(row)
-        if len(preview_rows) < 5:
-            preview_rows.append(row.data)
 
         if len(batch) >= batch_size:
             DatasetRow.objects.bulk_update(
@@ -2889,10 +2888,30 @@ def _transform_dataset_rows(
             batch_size=batch_size,
         )
 
+    return _dataset_preview_rows_after_rewrite(dataset, transform)
+
+
+def _dataset_preview_rows_after_rewrite(dataset: Dataset, transform) -> list[dict[str, str]]:
+    preview_rows = [
+        row_data or {}
+        for row_data in dataset.rows.order_by("row_number", "id").values_list("data", flat=True)[:5]
+    ]
     if preview_rows:
         return preview_rows
 
     return [transform(preview_row or {}) for preview_row in dataset.preview_rows[:5]]
+
+
+def _execute_row_rewrite(sql: str, params: list) -> None:
+    # One UPDATE inside the caller's transaction replaces a Python loop that read
+    # and rewrote every row. Callers pass a table-qualified statement built from
+    # DatasetRow._meta.db_table; all values go through query parameters.
+    with connection.cursor() as cursor:
+        cursor.execute(sql, params)
+
+
+def _row_rewrite_audit_params(agent_api_key: AgentApiKey | None) -> list:
+    return [agent_api_key.pk if agent_api_key is not None else None, timezone.now()]
 
 
 def add_profile_dataset_column(
@@ -2994,10 +3013,25 @@ def add_profile_dataset_column(
             next_data[column_name] = stringify_cell(next_data.get(column_name, default_cell))
             return next_data
 
+        row_table = DatasetRow._meta.db_table
+        _execute_row_rewrite(
+            f"UPDATE {row_table} "
+            "SET data = data || jsonb_build_object(%s::text, %s::text), "
+            "updated_by_agent_api_key_id = %s, updated_at = %s "
+            "WHERE dataset_id = %s AND NOT jsonb_exists(data, %s::text)",
+            [column_name, default_cell, *_row_rewrite_audit_params(agent_api_key)]
+            + [dataset.pk, column_name],
+        )
+        # Rows that already hold this key with a non-string value keep the old
+        # per-row conversion (stringify_cell).
         dataset.preview_rows = _transform_dataset_rows(
             dataset,
             add_column,
             agent_api_key=agent_api_key,
+            rows=dataset.rows.extra(
+                where=["jsonb_typeof(data -> %s::text) <> 'string'"],
+                params=[column_name],
+            ),
         )
         dataset.updated_by_agent_api_key = agent_api_key
         dataset.save(
@@ -3092,10 +3126,30 @@ def rename_profile_dataset_column(
         dataset.headers = next_headers
         if dataset.index_column == old_column_name:
             dataset.index_column = new_column_name
+        row_table = DatasetRow._meta.db_table
+        # Rows whose old value is a string, null or missing are renamed in one
+        # UPDATE. Other JSON types go through the per-row conversion afterwards.
+        _execute_row_rewrite(
+            f"UPDATE {row_table} "
+            "SET data = (data - %s::text) || jsonb_build_object("
+            "%s::text, CASE WHEN jsonb_typeof(data -> %s::text) = 'string' "
+            "THEN data -> %s::text ELSE '\"\"'::jsonb END), "
+            "updated_by_agent_api_key_id = %s, updated_at = %s "
+            "WHERE dataset_id = %s AND NOT ("
+            "jsonb_exists(data, %s::text) "
+            "AND jsonb_typeof(data -> %s::text) NOT IN ('string', 'null'))",
+            [old_column_name, new_column_name, old_column_name, old_column_name]
+            + _row_rewrite_audit_params(agent_api_key)
+            + [dataset.pk, old_column_name, old_column_name],
+        )
         dataset.preview_rows = _transform_dataset_rows(
             dataset,
             rename_column,
             agent_api_key=agent_api_key,
+            rows=dataset.rows.extra(
+                where=["jsonb_exists(data, %s::text)"],
+                params=[old_column_name],
+            ),
         )
         DatasetAsset.objects.filter(dataset=dataset, column_name=old_column_name).update(
             column_name=new_column_name
@@ -3165,11 +3219,15 @@ def drop_profile_dataset_column(
             return next_data
 
         dataset.headers = next_headers
-        dataset.preview_rows = _transform_dataset_rows(
-            dataset,
-            drop_column,
-            agent_api_key=agent_api_key,
+        row_table = DatasetRow._meta.db_table
+        _execute_row_rewrite(
+            f"UPDATE {row_table} "
+            "SET data = data - %s::text, "
+            "updated_by_agent_api_key_id = %s, updated_at = %s "
+            "WHERE dataset_id = %s",
+            [column_name, *_row_rewrite_audit_params(agent_api_key), dataset.pk],
         )
+        dataset.preview_rows = _dataset_preview_rows_after_rewrite(dataset, drop_column)
         DatasetAsset.objects.filter(dataset=dataset, column_name=column_name).delete()
         dataset.updated_by_agent_api_key = agent_api_key
         dataset.save(
